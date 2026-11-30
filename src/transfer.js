@@ -12,8 +12,9 @@ function createLocalPreviewCode() {
 let senderSocket
 
 function closeSenderEvents() {
-  senderSocket?.close()
+  const socket = senderSocket
   senderSocket = null
+  socket?.close()
 }
 
 function watchReceiver(code, updateTransfer) {
@@ -25,8 +26,14 @@ function watchReceiver(code, updateTransfer) {
 
   socket.addEventListener('message', event => {
     if (senderSocket === socket && JSON.parse(event.data).type === 'receiver-joined') {
-      updateTransfer(current => ({ ...current, phase: 'Receiver joined' }))
+      updateTransfer(current => ({ ...current, connection: 'Paired', phase: 'Receiver joined' }))
     }
+  })
+
+  socket.addEventListener('close', () => {
+    if (senderSocket !== socket) return
+    senderSocket = null
+    updateTransfer({ ...initialTransfer, phase: 'Pairing connection closed' })
   })
 }
 
@@ -41,6 +48,7 @@ async function startSend(files, updateTransfer) {
 
   updateTransfer(current => ({
     ...current,
+    connection: 'Waiting for receiver',
     session: { code },
     phase: 'Waiting for receiver',
   }))
@@ -60,9 +68,17 @@ async function startReceive(code, updateTransfer) {
   if (response.status === 404) return { message: 'Code not found.' }
   if (!response.ok) throw new Error('Could not check the code')
 
-  // TODO(WebSocket): Connect to signaling and negotiate the peer connection.
+  closeSenderEvents()
+  updateTransfer(current => ({
+    ...current,
+    connection: 'Paired',
+    phase: 'Joined sender',
+    session: null,
+  }))
+
+  // TODO(WebSocket): Exchange WebRTC signaling messages.
   // TODO(WebRTC): Receive, verify, and assemble file chunks.
   // TODO(Transfer): Publish received-byte progress and make completed files downloadable.
-  return { message: 'Code accepted. File transfer is not connected yet.' }
+  return { message: 'Paired with sender. File transfer is not connected yet.' }
 }
 

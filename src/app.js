@@ -114,9 +114,8 @@ function updateTransfer(next) {
 
 function filesChanged() {
   closeSenderEvents()
-  updateTransfer({ ...transfer, session: null, phase: 'Idle' })
+  updateTransfer(initialTransfer)
   renderFiles()
-  renderTransfer()
   updateButton()
   showNotice()
 }
