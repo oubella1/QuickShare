@@ -10,6 +10,7 @@ let files = []
 let transfer = initialTransfer
 let busy = false
 let dragDepth = 0
+let renderedDownloads = initialTransfer.downloads
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme
@@ -29,7 +30,7 @@ byId('theme').addEventListener('click', () => {
 
 function showNotice(message = '') {
   const hint = direction === 'send'
-    ? (location.origin === 'http://127.0.0.1:3000' ? 'Files stay on this device until transfer is connected.' : 'Run node server.mjs and open http://127.0.0.1:3000 to create a code.')
+    ? (['127.0.0.1', 'localhost'].includes(location.hostname) ? 'Files are sent directly to the receiver.' : 'Run node server.mjs and open http://127.0.0.1:3000 to create a code.')
     : 'Enter the six-digit code from the sender.'
   byId('notice').textContent = message || hint
 }
@@ -96,6 +97,24 @@ function renderFiles() {
   fileList.hidden = files.length === 0
 }
 
+function renderDownloads(downloads) {
+  if (downloads === renderedDownloads) return
+  renderedDownloads = downloads
+  const list = byId('download-list')
+  for (const link of list.querySelectorAll('a')) URL.revokeObjectURL(link.href)
+  list.replaceChildren()
+  for (const { name, blob } of downloads) {
+    const row = document.createElement('li')
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = name
+    link.textContent = name
+    row.append(link)
+    list.append(row)
+  }
+  byId('downloads').hidden = downloads.length === 0
+}
+
 function renderTransfer() {
   const code = transfer.session?.code || ''
   byId('pair-code').textContent = code
@@ -105,6 +124,7 @@ function renderTransfer() {
   byId('phase').textContent = transfer.phase === 'Idle' ? 'Waiting to start' : transfer.phase
   byId('percent').textContent = transfer.progress + '%'
   byId('transfer-progress').value = transfer.progress
+  renderDownloads(transfer.downloads)
 }
 
 function updateTransfer(next) {
@@ -113,7 +133,7 @@ function updateTransfer(next) {
 }
 
 function filesChanged() {
-  closeSenderEvents()
+  closeTransfer()
   updateTransfer(initialTransfer)
   renderFiles()
   updateButton()
@@ -161,13 +181,13 @@ byId('sharing').addEventListener('submit', async event => {
   try {
     let result
     if (submittedDirection === 'send') {
-    
       result = await startSend([...files], updateTransfer)
     } else {
       result = await startReceive(codeInput.value, updateTransfer)
     }
     if (direction === submittedDirection) showNotice(result.message)
-  } catch {
+  } catch (error) {
+    if (error.name === 'AbortError') return
     if (direction === submittedDirection) showNotice('Could not contact the QuickShare server. Run node server.mjs and open http://127.0.0.1:3000.')
   } finally {
     busy = false

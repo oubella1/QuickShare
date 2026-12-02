@@ -1,11 +1,11 @@
-import { createHash, randomInt } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 
-
-
+const sessionLifetime = 15 * 60 * 1000
+const maxSessions = 256
+const maxSdpBytes = 64 * 1024
 const sessions = new Map()
-
 
 const frontend = {
   '/': ['index.html', 'text/html'],
@@ -14,118 +14,205 @@ const frontend = {
   '/src/transfer.js': ['src/transfer.js', 'text/javascript'],
 }
 
-function createSession() {
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(data))
+}
+
+function sendEmpty(res, status) {
+  res.writeHead(status, { 'Cache-Control': 'no-store' }).end()
+}
+
+async function readJson(req, res, limit) {
+  const chunks = []
+  let bytes = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length
+    if (bytes > limit) {
+      req.resume()
+      sendEmpty(res, 413)
+      return
+    }
+    chunks.push(chunk)
+  }
+
+  let body
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    sendEmpty(res, 400)
+    return
+  }
+
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    sendEmpty(res, 400)
+    return
+  }
+  return body
+}
+
+function eraseExpiredSessions() {
+  const now = Date.now()
+  for (const [code, session] of sessions) {
+    if (session.expiresAt <= now) sessions.delete(code)
+  }
+}
+
+setInterval(eraseExpiredSessions, 60 * 1000).unref()
+
+function createSession(res) {
+  eraseExpiredSessions()
+  if (sessions.size >= maxSessions) {
+    sendEmpty(res, 503)
+    return
+  }
+
   let code
   do {
     code = String(randomInt(100000, 1000000))
   } while (sessions.has(code))
 
-  sessions.set(code, { createdAt: Date.now() })
-  return { code }
+  const token = randomBytes(32).toString('base64url')
+  sessions.set(code, {
+    expiresAt: Date.now() + sessionLifetime,
+    senderToken: token,
+    receiverToken: null,
+    senderSignals: [],
+    receiverSignals: [],
+    nextSignal: 'offer',
+  })
+  sendJson(res, 201, { code, token })
+}
+
+function findSession(res, code) {
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    sendEmpty(res, 400)
+    return
+  }
+
+  const session = sessions.get(code)
+  if (!session || session.expiresAt <= Date.now()) {
+    sessions.delete(code)
+    sendEmpty(res, 404)
+    return
+  }
+  return session
+}
+
+function joinSession(res, session) {
+  if (session.receiverToken) {
+    sendEmpty(res, 409)
+    return
+  }
+  session.receiverToken = randomBytes(32).toString('base64url')
+  sendJson(res, 200, { token: session.receiverToken })
+}
+
+function getRole(req, res, session) {
+  const authorization = req.headers.authorization
+  if (authorization === 'Bearer ' + session.senderToken) return 'sender'
+  if (session.receiverToken && authorization === 'Bearer ' + session.receiverToken) return 'receiver'
+  sendEmpty(res, 401)
+}
+
+function readSignals(res, session, role) {
+  const mailbox = role === 'sender' ? session.senderSignals : session.receiverSignals
+  sendJson(res, 200, { paired: Boolean(session.receiverToken), signals: mailbox.splice(0) })
+}
+
+function postSignal(res, session, role, signal) {
+  if ((signal?.type !== 'offer' && signal?.type !== 'answer')
+      || typeof signal.sdp !== 'string' || !signal.sdp.trim()
+      || Buffer.byteLength(signal.sdp, 'utf8') > maxSdpBytes) {
+    sendEmpty(res, 400)
+    return
+  }
+
+  const permittedSignal = role === 'sender' ? 'offer' : 'answer'
+  if (signal.type !== permittedSignal) {
+    sendEmpty(res, 403)
+    return
+  }
+
+  if (!session.receiverToken || session.nextSignal !== signal.type) {
+    sendEmpty(res, 409)
+    return
+  }
+
+  const mailbox = role === 'sender' ? session.receiverSignals : session.senderSignals
+  mailbox.push({ type: signal.type, sdp: signal.sdp })
+  session.nextSignal = signal.type === 'offer' ? 'answer' : null
+  sendEmpty(res, 204)
+}
+
+async function handleRequest(req, res) {
+  const host = req.headers.host
+  if (!host || !/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host)
+      || !req.url?.startsWith('/') || req.url.startsWith('//')) {
+    sendEmpty(res, 400)
+    return
+  }
+
+  const origin = new URL('http://' + host)
+  const url = new URL(req.url, origin)
+  if (url.origin !== origin.origin) {
+    sendEmpty(res, 400)
+    return
+  }
+
+  if (url.pathname.startsWith('/sessions') && req.headers.origin && req.headers.origin !== origin.origin) {
+    sendEmpty(res, 403)
+    return
+  }
+
+  if (req.method === 'POST' && url.pathname === '/sessions') {
+    createSession(res)
+    return
+  }
+
+  if (req.method === 'POST' && url.pathname === '/sessions/join') {
+    const body = await readJson(req, res, 1024)
+    if (!body) return
+    const session = findSession(res, body.code)
+    if (session) joinSession(res, session)
+    return
+  }
+
+  if (url.pathname === '/sessions/events' && (req.method === 'GET' || req.method === 'POST')) {
+    const body = req.method === 'POST' ? await readJson(req, res, maxSdpBytes * 6 + 1024) : null
+    if (req.method === 'POST' && !body) return
+    const session = findSession(res, body ? body.code : url.searchParams.get('code'))
+    if (!session) return
+    const role = getRole(req, res, session)
+    if (!role) return
+    if (body) postSignal(res, session, role, body.signal)
+    else readSignals(res, session, role)
+    return
+  }
+
+  if (req.method === 'GET' && Object.hasOwn(frontend, url.pathname)) {
+    const [file, contentType] = frontend[url.pathname]
+    const content = readFileSync(new URL(file, import.meta.url))
+    res.writeHead(200, { 'Content-Type': contentType + '; charset=utf-8' })
+    res.end(content)
+    return
+  }
+
+  res.writeHead(404).end('Not found')
 }
 
 const server = createServer(async (req, res) => {
-  if (req.method === 'POST' && req.url === '/sessions') {
-    res.writeHead(201, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify(createSession()))
-    return
+  try {
+    await handleRequest(req, res)
+  } catch (error) {
+    if (req.destroyed || res.destroyed) return
+    console.error(error)
+    if (!res.headersSent) sendEmpty(res, 500)
+    else res.end()
   }
-
-
-  if (req.method === 'POST' && req.url === '/sessions/join') {
-    let body = ''
-    try {
-      for await (const chunk of req) {
-        body += chunk
-        if (body.length > 1024) {
-          res.writeHead(413).end()
-          return
-        }
-      }
-    } catch {
-      return
-    }
-
-    let code
-    try {
-      code = JSON.parse(body)?.code
-    } catch {
-      res.writeHead(400).end()
-      return
-    }
-
-    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-      res.writeHead(400).end()
-      return
-    }
-
-    const session = sessions.get(code)
-    if (!session) {
-      res.writeHead(404).end()
-      return
-    }
-
-    session.receiverJoined = true
-    if (session.senderSocket) notifySender(session.senderSocket)
-    res.writeHead(200).end()
-    return
-  }
-
-  if (req.method === 'GET' && Object.hasOwn(frontend, req.url)) {
-  const [file, contentType] = frontend[req.url]
-  const content = readFileSync(new URL(file, import.meta.url))
-
-  res.writeHead(200, { 'Content-Type': contentType + '; charset=utf-8' })
-  res.end(content)
-  return
-}
-
-  res.writeHead(404)
-  res.end('Not found')
-})
-
-const joinedMessage = Buffer.from(JSON.stringify({ type: 'receiver-joined' }))
-
-function notifySender(socket) {
-  if (socket.writable) {
-    // One short, unmasked text frame sent by the server.
-    socket.write(Buffer.concat([Buffer.from([0x81, joinedMessage.length]), joinedMessage]))
-  }
-}
-
-server.on('upgrade', (req, socket) => {
-  const match = /^\/sessions\/(\d{6})\/events$/.exec(req.url)
-  const session = match && sessions.get(match[1])
-  const key = req.headers['sec-websocket-key']
-
-  if (!session || req.headers.upgrade?.toLowerCase() !== 'websocket'
-      || req.headers['sec-websocket-version'] !== '13'
-      || !/^[A-Za-z0-9+/]{22}==$/.test(key)) {
-    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-    return
-  }
-
-  const accept = createHash('sha1')
-    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
-    .digest('base64')
-
-  session.senderSocket?.destroy()
-  session.senderSocket = socket
-  socket.on('error', () => socket.destroy())
-  socket.on('close', () => {
-    if (session.senderSocket === socket) session.senderSocket = null
-  })
-  // This notification channel only sends messages. End it when the client sends a frame.
-  socket.once('data', () => socket.end(Buffer.from([0x88, 0])))
-  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
-    + 'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
-  if (session.receiverJoined) notifySender(socket)
 })
 
 const port = Number(process.env.QUICKSHARE_PORT ?? 3000)
 server.listen(port, '127.0.0.1', () => {
-  console.log('QuickShare API: http://127.0.0.1:' + port)
+  console.log('QuickShare API: http://127.0.0.1:' + server.address().port)
 })
-
-
-
