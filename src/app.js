@@ -1,9 +1,13 @@
 const byId = id => document.getElementById(id)
 const fileInput = byId('files')
+const folderInput = byId('folder')
+const browseFolder = byId('browse-folder')
 const fileList = byId('file-list')
 const dropZone = byId('drop-zone')
 const codeInput = byId('receive-code')
 const submitButton = byId('submit')
+const pairLink = byId('pair-link')
+const localAddress = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
 
 let direction = 'send'
 let files = []
@@ -11,6 +15,7 @@ let transfer = initialTransfer
 let busy = false
 let dragDepth = 0
 let renderedDownloads = initialTransfer.downloads
+let renderedPairingCode = ''
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme
@@ -29,9 +34,12 @@ byId('theme').addEventListener('click', () => {
 })
 
 function showNotice(message = '') {
-  const hint = direction === 'send'
-    ? (['127.0.0.1', 'localhost'].includes(location.hostname) ? 'Files are sent directly to the receiver.' : 'Run node server.mjs and open http://127.0.0.1:3000 to create a code.')
+  const directionHint = direction === 'send'
+    ? 'Files are sent directly to the receiver.'
     : 'Enter the six-digit code from the sender.'
+  const hint = location.protocol === 'file:'
+    ? 'Run the QuickShare server and open its address in your browser.'
+    : directionHint
   byId('notice').textContent = message || hint
 }
 
@@ -39,6 +47,7 @@ function updateButton() {
   const sending = direction === 'send'
   submitButton.textContent = sending ? 'Create pairing code' : 'Join with code'
   submitButton.disabled = busy || (sending ? files.length === 0 : codeInput.value.length !== 6)
+  browseFolder.disabled = busy
 }
 
 function selectDirection(next) {
@@ -115,11 +124,86 @@ function renderDownloads(downloads) {
   byId('downloads').hidden = downloads.length === 0
 }
 
-function renderTransfer() {
-  const code = transfer.session?.code || ''
+function renderPairing(code) {
+  if (code === renderedPairingCode) return
+  renderedPairingCode = code
   byId('pair-code').textContent = code
   byId('pair-code').hidden = !code
-  byId('pair-hint').hidden = Boolean(transfer.session?.code)
+  byId('pair-hint').hidden = Boolean(code)
+  byId('pair-share').hidden = !code
+  byId('pair-feedback').textContent = ''
+  byId('manual-pair-link').hidden = true
+  pairLink.value = ''
+  const canvas = byId('pair-qr')
+  canvas.hidden = true
+  if (!code) return
+
+  const url = new URL(location.href)
+  url.search = ''
+  url.hash = ''
+  url.searchParams.set('code', code)
+  pairLink.value = url.href
+  byId('local-pair-hint').hidden = !localAddress
+  byId('share-pair-link').hidden = typeof navigator.share !== 'function'
+
+  if (typeof qrcode !== 'function') return
+  const qr = qrcode(0, 'M')
+  qr.addData(url.href)
+  qr.make()
+  const cellSize = 5
+  const margin = 4 * cellSize
+  canvas.width = canvas.height = qr.getModuleCount() * cellSize + 2 * margin
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.fillStyle = '#fff'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.translate(margin, margin)
+  qr.renderTo2dContext(context, cellSize)
+  canvas.hidden = false
+}
+
+function showManualPairLink() {
+  byId('manual-pair-link').hidden = false
+  pairLink.focus()
+  pairLink.select()
+  byId('pair-feedback').textContent = 'Copy the selected link.'
+}
+
+byId('copy-pair-link').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(pairLink.value)
+    byId('pair-feedback').textContent = 'Link copied.'
+  } catch {
+    showManualPairLink()
+  }
+})
+
+byId('share-pair-link').addEventListener('click', async () => {
+  try {
+    await navigator.share({ title: 'QuickShare pairing link', url: pairLink.value })
+  } catch (error) {
+    if (error.name !== 'AbortError') showManualPairLink()
+  }
+})
+
+byId('confirm-send').addEventListener('click', async () => {
+  try {
+    await confirmSend()
+  } catch {
+    showNotice('Could not start sending. Create a new code and try again.')
+  }
+})
+
+byId('cancel-transfer').addEventListener('click', () => {
+  closeTransfer()
+  updateTransfer(initialTransfer)
+  showNotice('Transfer canceled.')
+})
+
+function renderTransfer() {
+  renderPairing(transfer.session?.code || '')
+  byId('confirm-send').hidden = !transfer.canSend
+  byId('cancel-transfer').hidden = !transfer.cancelable
   byId('connection').textContent = transfer.connection
   byId('phase').textContent = transfer.phase === 'Idle' ? 'Waiting to start' : transfer.phase
   byId('percent').textContent = transfer.progress + '%'
@@ -128,8 +212,10 @@ function renderTransfer() {
 }
 
 function updateTransfer(next) {
+  const wasActive = transfer.cancelable
   transfer = typeof next === 'function' ? next(transfer) : next
   renderTransfer()
+  if (wasActive && !transfer.cancelable) showNotice()
 }
 
 function filesChanged() {
@@ -152,6 +238,71 @@ fileInput.addEventListener('change', () => {
   fileInput.value = ''
 })
 
+function exceedsSelectionLimit(extraBytes) {
+  return files.length >= maxFiles
+    || files.reduce((total, file) => total + file.size, extraBytes) > maxTransferBytes
+}
+
+async function addFolder() {
+  const selected = Array.from(folderInput.files)
+  folderInput.value = ''
+  if (busy) return
+  if (!selected.length) {
+    showNotice('Choose a folder that contains files.')
+    return
+  }
+  if (selected.length > maxFiles) {
+    showNotice('Choose a folder with up to 100 files.')
+    return
+  }
+
+  const folderName = selected[0].webkitRelativePath.split('/')[0]
+  const pathEncoder = new TextEncoder()
+  const paths = new Set()
+  for (const file of selected) {
+    const path = file.webkitRelativePath
+    const segments = path.split('/')
+    if (segments.length < 2 || segments[0] !== folderName || folderName.length > 251
+        || segments.some(segment => !segment || /[\\:\x00-\x1f\x7f]|[ .]$/.test(segment))
+        || pathEncoder.encode(path).length > 65535 || paths.has(path)) {
+      showNotice('The folder contains unsupported file paths.')
+      return
+    }
+    paths.add(path)
+  }
+  if (exceedsSelectionLimit(selected.reduce((total, file) => total + file.size, 0))) {
+    showNotice('Choose up to 100 files and 50 MiB total.')
+    return
+  }
+
+  busy = true
+  updateButton()
+  showNotice('Preparing folder ZIP…')
+  try {
+    const entries = Object.create(null)
+    for (const file of selected) entries[file.webkitRelativePath] = new Uint8Array(await file.arrayBuffer())
+    const archive = fflate.zipSync(entries, { level: 0 })
+    if (exceedsSelectionLimit(archive.byteLength)) {
+      if (direction === 'send') showNotice('This ZIP would exceed the 100-file or 50 MiB transfer limit.')
+      return
+    }
+    addFiles([new File([archive], folderName + '.zip', { type: 'application/zip' })])
+    if (direction === 'send') showNotice('Folder ZIP added.')
+  } catch {
+    if (direction === 'send') showNotice('Could not prepare the folder. Check that its files are readable and try again.')
+  } finally {
+    busy = false
+    updateButton()
+  }
+}
+
+if ('webkitdirectory' in folderInput && typeof fflate !== 'undefined') {
+  browseFolder.hidden = false
+  byId('folder-help').hidden = false
+  browseFolder.addEventListener('click', () => folderInput.click())
+  folderInput.addEventListener('change', addFolder)
+}
+
 dropZone.addEventListener('dragenter', event => {
   event.preventDefault()
   if (!event.dataTransfer.types.includes('Files')) return
@@ -167,6 +318,10 @@ dropZone.addEventListener('drop', event => {
   event.preventDefault()
   dragDepth = 0
   dropZone.classList.remove('dragging')
+  if (Array.from(event.dataTransfer.items || []).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+    showNotice('Use Browse folder to share a folder.')
+    return
+  }
   addFiles(event.dataTransfer.files)
 })
 
@@ -188,14 +343,37 @@ byId('sharing').addEventListener('submit', async event => {
     if (direction === submittedDirection) showNotice(result.message)
   } catch (error) {
     if (error.name === 'AbortError') return
-    if (direction === submittedDirection) showNotice('Could not contact the QuickShare server. Run node server.mjs and open http://127.0.0.1:3000.')
+    if (direction === submittedDirection) showNotice('Could not reach the QuickShare server at this address. Check that the server is running and try again.')
   } finally {
     busy = false
     updateButton()
   }
 })
 
-selectDirection('send')
+const linkedCode = new URLSearchParams(location.search).get('code')
+if (linkedCode && /^\d{6}$/.test(linkedCode)) {
+  codeInput.value = linkedCode
+  selectDirection('receive')
+  showNotice('Code filled from the link. Select Join with code when ready.')
+} else {
+  selectDirection('send')
+}
+
+async function checkServer() {
+  if (location.protocol === 'file:') return
+  try {
+    const response = await fetch('/sessions/status', { cache: 'no-store' })
+    if (response.status === 204) return
+  } catch {}
+  byId('server-unavailable').hidden = false
+}
+
+checkServer()
+
+window.addEventListener('pagehide', closeTransfer)
+window.addEventListener('pageshow', event => {
+  if (event.persisted) updateTransfer(initialTransfer)
+})
 
 
 

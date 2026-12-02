@@ -81,7 +81,27 @@ button:not(:disabled) { cursor: pointer; }
 }
 .code-input { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 11px 12px; }
 .code-input::placeholder { color: var(--muted); opacity: .7; }
-.qr-frame { padding: 6px; background: white; border-radius: 10px; }
+.qr-frame {
+  display: block;
+  width: min(100%, 180px);
+  height: auto;
+  margin-top: 12px;
+  border-radius: 10px;
+  image-rendering: pixelated;
+}
+.pair-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+#manual-pair-link, #local-pair-hint, #cancel-transfer { margin-top: 12px; }
+#manual-pair-link, #local-pair-hint, #pair-feedback { font-size: .875rem; }
+#pair-feedback:not(:empty) { margin-top: 8px; }
+#pair-link {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--inset);
+}
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -121,9 +141,11 @@ main { padding-block: 44px; }
 .tab-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; }
 form, .primary-button, .progress-label { margin-top: 20px; }
 .drop-zone p, .receive-box p { margin-block: 6px 14px; font-size: .875rem; }
+.browse-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.drop-zone #folder-help { margin: 12px 0 0; }
 .primary-button, .code-input, progress { width: 100%; }
-#notice, #pair-hint { margin-top: 12px; font-size: .875rem; }
-#notice { text-align: center; }
+#notice, #pair-hint, #server-unavailable { margin-top: 12px; font-size: .875rem; }
+#notice, #server-unavailable { text-align: center; }
 #file-list { list-style: none; display: grid; gap: 8px; padding: 0; margin: 16px 0 0; }
 .file-row > div { min-width: 0; overflow-wrap: anywhere; }
 .file-row .icon-button { font-size: 1.25rem; }

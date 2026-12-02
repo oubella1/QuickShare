@@ -1,17 +1,36 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
+import { BlockList } from 'node:net'
+import { networkInterfaces } from 'node:os'
 
 const sessionLifetime = 15 * 60 * 1000
 const maxSessions = 256
 const maxSdpBytes = 64 * 1024
 const sessions = new Map()
+const joinAttempts = new Map()
+const lanMode = process.argv.includes('--lan')
+const lanAddresses = new Map()
+
+if (lanMode) {
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries) {
+      if (entry.family !== 'IPv4' || !entry.cidr
+        || !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(entry.address)) continue
+      const subnet = new BlockList()
+      subnet.addSubnet(entry.address, Number(entry.cidr.split('/')[1]))
+      lanAddresses.set(entry.address, subnet)
+    }
+  }
+}
 
 const frontend = {
   '/': ['index.html', 'text/html'],
   '/src/styles.css': ['src/styles.css', 'text/css'],
   '/src/app.js': ['src/app.js', 'text/javascript'],
   '/src/transfer.js': ['src/transfer.js', 'text/javascript'],
+  '/src/vendor/qrcode.js': ['src/vendor/qrcode.js', 'text/javascript'],
+  '/src/vendor/fflate.js': ['src/vendor/fflate.js', 'text/javascript'],
 }
 
 function sendJson(res, status, data) {
@@ -55,6 +74,9 @@ function eraseExpiredSessions() {
   const now = Date.now()
   for (const [code, session] of sessions) {
     if (session.expiresAt <= now) sessions.delete(code)
+  }
+  for (const [address, attempts] of joinAttempts) {
+    if (attempts.resetAt <= now) joinAttempts.delete(address)
   }
 }
 
@@ -108,6 +130,17 @@ function joinSession(res, session) {
   sendJson(res, 200, { token: session.receiverToken })
 }
 
+function allowJoinAttempt(address) {
+  const now = Date.now()
+  let attempts = joinAttempts.get(address)
+  if (!attempts || attempts.resetAt <= now) {
+    attempts = { count: 0, resetAt: now + 60_000 }
+    joinAttempts.set(address, attempts)
+  }
+  attempts.count += 1
+  return attempts.count <= 12
+}
+
 function getRole(req, res, session) {
   const authorization = req.headers.authorization
   if (authorization === 'Bearer ' + session.senderToken) return 'sender'
@@ -147,7 +180,8 @@ function postSignal(res, session, role, signal) {
 
 async function handleRequest(req, res) {
   const host = req.headers.host
-  if (!host || !/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host)
+  if (!host || !/^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/i.test(host)
+      || !URL.canParse('http://' + host)
       || !req.url?.startsWith('/') || req.url.startsWith('//')) {
     sendEmpty(res, 400)
     return
@@ -155,7 +189,11 @@ async function handleRequest(req, res) {
 
   const origin = new URL('http://' + host)
   const url = new URL(req.url, origin)
-  if (url.origin !== origin.origin) {
+  const { localAddress, remoteAddress } = req.socket
+  const trustedHosts = localAddress === '127.0.0.1' ? ['localhost', localAddress] : [localAddress]
+  const localClient = localAddress === '127.0.0.1' && remoteAddress === '127.0.0.1'
+  const lanClient = Boolean(lanAddresses.get(localAddress)?.check(remoteAddress))
+  if (url.origin !== origin.origin || !trustedHosts.includes(origin.hostname) || (!localClient && !lanClient)) {
     sendEmpty(res, 400)
     return
   }
@@ -165,12 +203,22 @@ async function handleRequest(req, res) {
     return
   }
 
+  if (req.method === 'GET' && url.pathname === '/sessions/status') {
+    sendEmpty(res, 204)
+    return
+  }
+
   if (req.method === 'POST' && url.pathname === '/sessions') {
     createSession(res)
     return
   }
 
   if (req.method === 'POST' && url.pathname === '/sessions/join') {
+    if (!allowJoinAttempt(remoteAddress)) {
+      res.setHeader('Retry-After', '60')
+      sendEmpty(res, 429)
+      return
+    }
     const body = await readJson(req, res, 1024)
     if (!body) return
     const session = findSession(res, body.code)
@@ -178,14 +226,17 @@ async function handleRequest(req, res) {
     return
   }
 
-  if (url.pathname === '/sessions/events' && (req.method === 'GET' || req.method === 'POST')) {
+  if (url.pathname === '/sessions/events' && ['GET', 'POST', 'DELETE'].includes(req.method)) {
     const body = req.method === 'POST' ? await readJson(req, res, maxSdpBytes * 6 + 1024) : null
     if (req.method === 'POST' && !body) return
     const session = findSession(res, body ? body.code : url.searchParams.get('code'))
     if (!session) return
     const role = getRole(req, res, session)
     if (!role) return
-    if (body) postSignal(res, session, role, body.signal)
+    if (req.method === 'DELETE') {
+      sessions.delete(url.searchParams.get('code'))
+      sendEmpty(res, 204)
+    } else if (body) postSignal(res, session, role, body.signal)
     else readSignals(res, session, role)
     return
   }
@@ -213,6 +264,11 @@ const server = createServer(async (req, res) => {
 })
 
 const port = Number(process.env.QUICKSHARE_PORT ?? 3000)
-server.listen(port, '127.0.0.1', () => {
-  console.log('QuickShare API: http://127.0.0.1:' + server.address().port)
+server.listen(port, lanMode ? '0.0.0.0' : '127.0.0.1', () => {
+  const address = server.address()
+  console.log('QuickShare: http://127.0.0.1:' + address.port)
+  for (const ip of lanAddresses.keys()) {
+    console.log('Same-network URL: http://' + ip + ':' + address.port)
+  }
+  if (lanMode && !lanAddresses.size) console.log('No private IPv4 network address found.')
 })

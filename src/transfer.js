@@ -4,6 +4,8 @@ const initialTransfer = {
   progress: 0,
   session: null,
   downloads: [],
+  canSend: false,
+  cancelable: false,
 }
 
 const chunkSize = 16 * 1024
@@ -13,19 +15,28 @@ const maxBufferedBytes = 256 * 1024
 let activeTransfer
 
 function closeTransfer() {
-  activeTransfer?.abort()
+  const transfer = activeTransfer
   activeTransfer = null
+  transfer?.controller.abort()
+}
+
+function confirmSend() {
+  activeTransfer?.send?.()
 }
 
 function beginTransfer(updateTransfer) {
   closeTransfer()
-  activeTransfer = new AbortController()
-  const { signal } = activeTransfer
+  const attempt = { controller: new AbortController(), send: null }
+  activeTransfer = attempt
+  const { signal } = attempt.controller
   updateTransfer(initialTransfer)
   return {
     signal,
     update(fields) {
       if (!signal.aborted) updateTransfer(current => ({ ...current, ...fields }))
+    },
+    setSend(send) {
+      attempt.send = send
     },
   }
 }
@@ -46,6 +57,7 @@ async function startSend(files, updateTransfer) {
     connection: 'Waiting for receiver',
     session: { code },
     phase: 'Share the code to connect',
+    cancelable: true,
   })
   if (!attempt.signal.aborted) connectTransfer({ code, token, files, ...attempt })
   return { message: 'Keep this tab open until the transfer completes.' }
@@ -57,6 +69,7 @@ async function startReceive(code, updateTransfer) {
   if (response.status === 400) return { message: 'Enter a six-digit code.' }
   if (response.status === 404) return { message: 'Code not found or expired.' }
   if (response.status === 409) return { message: 'Someone has already joined this code.' }
+  if (response.status === 429) return { message: 'Too many attempts. Try again in a minute.' }
   if (!response.ok) throw new Error('Could not check the code')
   const { token } = await response.json()
   if (!attempt.signal.aborted) connectTransfer({ code, token, ...attempt })
@@ -105,7 +118,7 @@ async function exchangeDescriptions(peer, code, token, sending, connected, signa
       headers: { Authorization: 'Bearer ' + token },
       signal,
     })
-    if (response.status === 404) throw new Error('Pairing code expired')
+    if (response.status === 404) throw new Error('Pairing session ended. Try a new code.')
     if (!response.ok) throw new Error('Signaling failed')
     const { paired, signals } = await response.json()
     if (sending && paired && !offered) {
@@ -201,7 +214,7 @@ function receiveFiles(onProgress, onComplete) {
   }
 }
 
-function connectTransfer({ code, token, files, signal, update }) {
+function connectTransfer({ code, token, files, signal, update, setSend }) {
   const sending = Boolean(files)
   const peer = new RTCPeerConnection()
   const lifetime = new AbortController()
@@ -210,24 +223,31 @@ function connectTransfer({ code, token, files, signal, update }) {
   let progress = 0
 
   function stop() {
+    if (lifetime.signal.aborted) return
     clearTimeout(timer)
+    setSend(null)
     lifetime.abort()
     peer.close()
+    fetch('/sessions/events?code=' + code, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ' + token },
+      keepalive: true,
+    }).catch(() => {})
   }
 
   function fail(phase) {
     if (lifetime.signal.aborted) return
-    if (!finished) update({ connection: 'Disconnected', phase, session: null })
+    if (!finished) update({ connection: 'Disconnected', phase, session: null, canSend: false, cancelable: false })
     stop()
   }
 
-  function refreshDeadline() {
+  function refreshDeadline(duration = 45_000) {
     clearTimeout(timer)
-    timer = setTimeout(() => fail('Transfer timed out. Try a new code.'), 45_000)
+    timer = setTimeout(() => fail('Transfer timed out. Try a new code.'), duration)
   }
 
   function onPaired() {
-    update({ connection: 'Paired', phase: 'Connecting to peer' })
+    update({ connection: 'Paired', phase: 'Connecting to peer', cancelable: true })
     refreshDeadline()
   }
 
@@ -241,7 +261,7 @@ function connectTransfer({ code, token, files, signal, update }) {
 
   function complete(downloads = []) {
     finished = true
-    update({ connection: 'Disconnected', phase: 'Complete', progress: 100, session: null, downloads })
+    update({ connection: 'Disconnected', phase: 'Complete', progress: 100, session: null, downloads, cancelable: false })
   }
 
   function bindChannel(channel) {
@@ -254,16 +274,23 @@ function connectTransfer({ code, token, files, signal, update }) {
     })
 
     channel.addEventListener('open', () => {
-      refreshDeadline()
-      update({ connection: 'Connected', phase: sending ? 'Sending files' : 'Receiving files' })
+      refreshDeadline(120_000)
       if (sending) {
-        sendFiles(channel, files, lifetime.signal, onProgress)
-          .then(() => {
-            awaitingReceipt = true
-            update({ phase: 'Waiting for confirmation' })
-            refreshDeadline()
-          })
-          .catch(() => fail('Could not send files. Try a new code.'))
+        update({ connection: 'Connected', phase: 'Receiver ready. Confirm to send.', canSend: true })
+        setSend(() => {
+          setSend(null)
+          refreshDeadline()
+          update({ phase: 'Sending files', canSend: false })
+          sendFiles(channel, files, lifetime.signal, onProgress)
+            .then(() => {
+              awaitingReceipt = true
+              update({ phase: 'Waiting for confirmation' })
+              refreshDeadline()
+            })
+            .catch(() => fail('Could not send files. Try a new code.'))
+        })
+      } else {
+        update({ connection: 'Connected', phase: 'Waiting for sender to confirm' })
       }
     }, { once: true })
 
@@ -298,5 +325,5 @@ function connectTransfer({ code, token, files, signal, update }) {
   }
 
   exchangeDescriptions(peer, code, token, sending, onPaired, lifetime.signal)
-    .catch(error => fail(error.message === 'Pairing code expired' ? error.message : 'Could not connect. Try a new code.'))
+    .catch(error => fail(error.message === 'Pairing session ended. Try a new code.' ? error.message : 'Could not connect. Try a new code.'))
 }

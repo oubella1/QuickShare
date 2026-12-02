@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QuickShare</title>
   <link rel="stylesheet" href="src/styles.css">
+  <script defer src="src/vendor/qrcode.js"></script>
+  <script defer src="src/vendor/fflate.js"></script>
   <script defer src="src/transfer.js"></script>
   <script defer src="src/app.js"></script>
 </head>
@@ -18,7 +20,7 @@
 
   <main>
     <h1>Share files and folders...</h1>
-    <p class="muted intro">Choose files to send or enter a six-digit code to receive.</p>
+    <p class="muted intro">Choose files or a folder to send, or enter a six-digit code to receive.</p>
     <div class="layout">
       <section class="panel" aria-label="File sharing">
         <div class="tab-list" role="group" aria-label="Transfer direction">
@@ -30,8 +32,13 @@
             <div id="drop-zone" class="drop-zone">
               <strong>Drop your files here</strong>
               <p class="muted">or choose them from your device</p>
-              <button id="browse" type="button" class="secondary-button">Browse files</button>
+              <div class="browse-actions">
+                <button id="browse" type="button" class="secondary-button">Browse files</button>
+                <button id="browse-folder" type="button" class="secondary-button" aria-describedby="folder-help" hidden>Browse folder</button>
+              </div>
+              <p id="folder-help" class="muted" hidden>Folders are sent as ZIP files. Empty folders are skipped.</p>
               <input id="files" type="file" multiple hidden>
+              <input id="folder" type="file" webkitdirectory multiple hidden>
             </div>
             <ul id="file-list" aria-label="Selected files" hidden></ul>
           </div>
@@ -43,6 +50,7 @@
           </div>
           <button id="submit" class="primary-button" type="submit" disabled>Create pairing code</button>
           <p id="notice" class="muted" role="status"></p>
+          <p id="server-unavailable" class="muted" role="status" hidden>Pairing is unavailable at this address. Run the QuickShare server and open the address it prints.</p>
         </form>
       </section>
       <aside>
@@ -50,6 +58,19 @@
           <h2>Pairing code</h2>
           <p id="pair-code" class="pair-code" hidden></p>
           <p id="pair-hint" class="muted">Add files to create a six-digit code.</p>
+          <div id="pair-share" hidden>
+            <canvas id="pair-qr" class="qr-frame" role="img" aria-label="QR code for the pairing link" hidden></canvas>
+            <p id="local-pair-hint" class="muted" hidden>For another device, open QuickShare at your local network address first.</p>
+            <div class="pair-actions">
+              <button id="copy-pair-link" class="secondary-button" type="button">Copy link</button>
+              <button id="share-pair-link" class="secondary-button" type="button" hidden>Share link</button>
+            </div>
+            <div id="manual-pair-link" hidden>
+              <label for="pair-link" class="muted">Pairing link</label>
+              <input id="pair-link" type="url" readonly>
+            </div>
+            <p id="pair-feedback" class="muted" role="status"></p>
+          </div>
         </section>
         <section class="panel">
           <div class="status-heading">
@@ -61,6 +82,8 @@
             <span id="percent">0%</span>
           </label>
           <progress id="transfer-progress" max="100" value="0"></progress>
+          <button id="confirm-send" class="primary-button" type="button" hidden>Send files now</button>
+          <button id="cancel-transfer" class="secondary-button" type="button" hidden>Cancel transfer</button>
         </section>
         <section id="downloads" class="panel" aria-labelledby="downloads-title" hidden>
           <h2 id="downloads-title">Download received files</h2>
