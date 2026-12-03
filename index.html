@@ -43,14 +43,14 @@
             <ul id="file-list" aria-label="Selected files" hidden></ul>
           </div>
           <div id="receive-fields" class="receive-box" hidden>
-            <label for="receive-code"><strong>Six-digit code</strong></label>
+            <label for="receive-code"><strong>Six-digit code (******)</strong></label>
             <p class="muted" id="receive-help">Enter the code from the sender.</p>
             <input id="receive-code" class="code-input" type="text" inputmode="numeric"
               autocomplete="off" placeholder="000000" aria-describedby="receive-help">
           </div>
           <button id="submit" class="primary-button" type="submit" disabled>Create pairing code</button>
           <p id="notice" class="muted" role="status"></p>
-          <p id="server-unavailable" class="muted" role="status" hidden>Pairing is unavailable at this address. Run the QuickShare server and open the address it prints.</p>
+          <p id="server-unavailable" class="muted" role="status" hidden>Pairing is unavailable at this address</p>
         </form>
       </section>
       <aside>
@@ -60,7 +60,8 @@
           <p id="pair-hint" class="muted">Add files to create a six-digit code.</p>
           <div id="pair-share" hidden>
             <canvas id="pair-qr" class="qr-frame" role="img" aria-label="QR code for the pairing link" hidden></canvas>
-            <p id="local-pair-hint" class="muted" hidden>For another device, open QuickShare at your local network address first.</p>
+            <p id="local-pair-hint" class="muted" hidden>For another device
+            </p>
             <div class="pair-actions">
               <button id="copy-pair-link" class="secondary-button" type="button">Copy link</button>
               <button id="share-pair-link" class="secondary-button" type="button" hidden>Share link</button>
