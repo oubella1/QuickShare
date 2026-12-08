@@ -3,6 +3,7 @@ const fileInput = byId('files')
 const folderInput = byId('folder')
 const browseFolder = byId('browse-folder')
 const fileList = byId('file-list')
+const clearFiles = byId('clear-files')
 const dropZone = byId('drop-zone')
 const codeInput = byId('receive-code')
 const submitButton = byId('submit')
@@ -48,6 +49,7 @@ function updateButton() {
   submitButton.textContent = sending ? 'Create pairing code' : 'Join with code'
   submitButton.disabled = busy || (sending ? files.length === 0 : codeInput.value.length !== 6)
   browseFolder.disabled = busy
+  clearFiles.disabled = busy
 }
 
 function selectDirection(next) {
@@ -104,6 +106,12 @@ function renderFiles() {
     fileList.append(row)
   })
   fileList.hidden = files.length === 0
+  byId('selection-actions').hidden = fileList.hidden
+  const totalBytes = files.reduce((total, file) => total + file.size, 0)
+  const label = files.length === 1 ? 'file' : 'files'
+  byId('selection-summary').textContent = files.length
+    ? `${files.length} ${label} selected · ${formatSize(totalBytes)}`
+    : ''
 }
 
 function renderDownloads(downloads) {
@@ -233,6 +241,11 @@ function addFiles(incoming) {
 }
 
 byId('browse').addEventListener('click', () => fileInput.click())
+clearFiles.addEventListener('click', () => {
+  files = []
+  filesChanged()
+  byId('browse').focus()
+})
 fileInput.addEventListener('change', () => {
   addFiles(fileInput.files)
   fileInput.value = ''

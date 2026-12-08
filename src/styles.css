@@ -146,7 +146,9 @@ form, .primary-button, .progress-label { margin-top: 20px; }
 .primary-button, .code-input, progress { width: 100%; }
 #notice, #pair-hint, #server-unavailable { margin-top: 12px; font-size: .875rem; }
 #notice, #server-unavailable { text-align: center; }
-#file-list { list-style: none; display: grid; gap: 8px; padding: 0; margin: 16px 0 0; }
+#selection-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
+#selection-summary { font-size: .875rem; }
+#file-list { list-style: none; display: grid; gap: 8px; padding: 0; margin: 8px 0 0; }
 .file-row > div { min-width: 0; overflow-wrap: anywhere; }
 .file-row .icon-button { font-size: 1.25rem; }
 .pair-code { margin-top: 16px; }
