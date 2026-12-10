@@ -156,6 +156,7 @@ form, .primary-button, .progress-label { margin-top: 20px; }
 progress { display: block; }
 #download-list { margin: 12px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
 #download-list a { color: var(--accent); }
+#download-all, #download-feedback { margin-top: 12px; }
 @media (min-width: 768px) {
   .layout { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
   .panel { padding: 24px; }

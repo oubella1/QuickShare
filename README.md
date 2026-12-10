@@ -23,7 +23,7 @@ For a phone to open the QR link, create it from the **Same-network URL**. A QR g
 1. On the sender, choose up to 100 files (50 MiB total) or select **Browse folder** to package a folder as a ZIP. Then select **Create pairing code**.
 2. On the receiver, open the pairing QR or shared link, or select **Receive** and type the six-digit code. Select **Join with code**.
 3. Confirm that your intended receiver is ready, then select **Send files now** on the sender.
-4. Keep both pages open. When the transfer reaches **100%**, select the filenames in **Download received files** on the receiver. Either side can cancel a pending transfer.
+4. Keep both pages open. When the transfer reaches **100%**, select the filenames on the receiver or choose **Download all as ZIP** for multiple files. Either side can cancel a pending transfer.
 
 Folder archives preserve the paths of selected files. Empty folders are omitted, and the ZIP counts toward the transfer limit.
 

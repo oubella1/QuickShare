@@ -16,6 +16,7 @@ let transfer = initialTransfer
 let busy = false
 let dragDepth = 0
 let renderedDownloads = initialTransfer.downloads
+let archiveUrl
 let renderedPairingCode = ''
 
 function setTheme(theme) {
@@ -117,6 +118,12 @@ function renderFiles() {
 function renderDownloads(downloads) {
   if (downloads === renderedDownloads) return
   renderedDownloads = downloads
+  if (archiveUrl) URL.revokeObjectURL(archiveUrl)
+  archiveUrl = undefined
+  const downloadAll = byId('download-all')
+  downloadAll.hidden = downloads.length < 2 || typeof fflate === 'undefined'
+  downloadAll.disabled = false
+  byId('download-feedback').hidden = true
   const list = byId('download-list')
   for (const link of list.querySelectorAll('a')) URL.revokeObjectURL(link.href)
   list.replaceChildren()
@@ -131,6 +138,43 @@ function renderDownloads(downloads) {
   }
   byId('downloads').hidden = downloads.length === 0
 }
+
+byId('download-all').addEventListener('click', async event => {
+  const button = event.currentTarget
+  const feedback = byId('download-feedback')
+  const downloads = renderedDownloads
+  button.disabled = true
+  feedback.hidden = true
+  try {
+    if (!archiveUrl) {
+      const entries = Object.create(null)
+      const usedNames = new Set()
+      for (const { name, blob } of downloads) {
+        const base = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').replace(/^[ .]+|[ .]+$/g, '') || 'file'
+        const safeName = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(base) ? '_' + base : base
+        let entryName = safeName
+        for (let suffix = 2; usedNames.has(entryName.toLowerCase()); suffix += 1) {
+          entryName = suffix + '-' + safeName
+        }
+        usedNames.add(entryName.toLowerCase())
+        entries[entryName] = new Uint8Array(await blob.arrayBuffer())
+      }
+      if (downloads !== renderedDownloads) return
+      const zip = fflate.zipSync(entries, { level: 0 })
+      archiveUrl = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }))
+    }
+    const link = document.createElement('a')
+    link.href = archiveUrl
+    link.download = 'QuickShare.zip'
+    link.click()
+  } catch {
+    if (downloads !== renderedDownloads) return
+    feedback.textContent = 'Could not prepare the ZIP. Download the files individually.'
+    feedback.hidden = false
+  } finally {
+    if (downloads === renderedDownloads) button.disabled = false
+  }
+})
 
 function renderPairing(code) {
   if (code === renderedPairingCode) return
