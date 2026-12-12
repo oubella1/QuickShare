@@ -1,4 +1,4 @@
-# QuickShare
+# QuickShare Test fase
 
 ## Run on one computer
 
