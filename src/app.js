@@ -280,6 +280,15 @@ function filesChanged() {
 
 function addFiles(incoming) {
   if (!incoming.length) return
+  if (files.length + incoming.length > maxFiles) {
+    showNotice(`You can send up to ${maxFiles} files at a time. Remove some files and try again.`)
+    return
+  }
+  const totalBytes = [...files, ...incoming].reduce((total, file) => total + file.size, 0)
+  if (totalBytes > maxTransferBytes) {
+    showNotice(`The selection exceeds the ${maxTransferBytes / 1024 ** 2} MiB transfer limit. Remove some files and try again.`)
+    return
+  }
   files.push(...incoming)
   filesChanged()
 }
