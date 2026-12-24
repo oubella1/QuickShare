@@ -304,6 +304,15 @@ fileInput.addEventListener('change', () => {
   fileInput.value = ''
 })
 
+document.addEventListener('paste', event => {
+  if (direction !== 'send' || busy || transfer.cancelable || event.defaultPrevented) return
+  if (event.target.isContentEditable || event.target.closest?.('input, textarea')) return
+  const pastedFiles = event.clipboardData?.files
+  if (!pastedFiles?.length) return
+  event.preventDefault()
+  addFiles(pastedFiles)
+})
+
 function exceedsSelectionLimit(extraBytes) {
   return files.length >= maxFiles
     || files.reduce((total, file) => total + file.size, extraBytes) > maxTransferBytes
